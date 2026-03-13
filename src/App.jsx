@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { supabase } from "./supabase";
 import { 
   AlertCircle, FileText, Upload, Save, Trash2, Plus, Merge, 
   Download, Check, X, Database, ChevronRight, Loader2, 
@@ -8,8 +9,8 @@ import {
 
 // --- Gemini API Configuration ---
 // Canvas environment automatically injects the key when it's an empty string.
-const apiKey = ""; 
-const GEMINI_MODEL = "gemini-2.5-flash-preview-09-2025";
+const apiKey = "AIzaSyAxdwxfKISvVTeVIrhB49c6L1oYaGhm1bs"; 
+const GEMINI_MODEL = "gemini-2.5-flash";
 
 // --- Helpers ---
 const levenshteinDistance = (a, b) => {
@@ -34,11 +35,11 @@ const levenshteinDistance = (a, b) => {
 
 // Function for Gemini API call with retry logic
 const callGemini = async (prompt, systemInstruction = "", inlineData = null, isJson = false) => {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
-  
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+
   const contentPart = { text: prompt };
   const parts = inlineData ? [contentPart, { inlineData }] : [contentPart];
-  
+
   const payload = {
     contents: [{ role: "user", parts }],
     safetySettings: [
@@ -50,40 +51,44 @@ const callGemini = async (prompt, systemInstruction = "", inlineData = null, isJ
   };
 
   if (systemInstruction) {
-      payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+    payload.systemInstruction = { parts: [{ text: systemInstruction }] };
   }
-  
+
   if (isJson) {
-      payload.generationConfig = { responseMimeType: "application/json" };
+    payload.generationConfig = { responseMimeType: "application/json" };
   }
 
   for (let i = 0; i < 5; i++) {
     try {
       const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(payload),
       });
-      
+
       const data = await response.json();
-      
+
       if (!response.ok) {
-          throw new Error(data.error?.message || `HTTP error ${response.status}`);
+        throw new Error(data.error?.message || `HTTP error ${response.status}`);
       }
-      
+
       const candidate = data.candidates?.[0];
       if (!candidate) {
-          throw new Error("No candidates returned. Response: " + JSON.stringify(data));
+        throw new Error("No candidates returned. Response: " + JSON.stringify(data));
       }
-      
-      if (candidate.finishReason !== 'STOP' && !candidate.content) {
-          throw new Error(`Generation stopped. Reason: ${candidate.finishReason}`);
+
+      if (candidate.finishReason !== "STOP" && !candidate.content) {
+        throw new Error(`Generation stopped. Reason: ${candidate.finishReason}`);
       }
 
       return candidate.content?.parts?.[0]?.text;
     } catch (e) {
       if (i === 4) throw e;
     }
+
     await new Promise(r => setTimeout(r, Math.pow(2, i) * 1000));
   }
 };
@@ -153,23 +158,29 @@ export default function App() {
     return saved ? JSON.parse(saved) : null;
   });
   
-  const [banks, setBanks] = useState(() => {
-    const saved = localStorage.getItem('qb_banks');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [banks, setBanks] = useState([]);
 
   const [view, setView] = useState('dashboard'); 
   const [currentBank, setCurrentBank] = useState(null);
   const [notification, setNotification] = useState(null);
   const [showNameModal, setShowNameModal] = useState(!user);
-  
+
+  useEffect(() => {
+    const loadBanks = async () => {
+      const { data, error } = await supabase
+        .from("banks")
+        .select("*");
+
+      if (!error && data) {
+        setBanks(data);
+      }
+    };
+
+    loadBanks();
+  }, []);
+
   // Delete Modal State for Banks
   const [bankToDelete, setBankToDelete] = useState(null);
-
-  // Save to Local Storage whenever state changes
-  useEffect(() => {
-    localStorage.setItem('qb_banks', JSON.stringify(banks));
-  }, [banks]);
 
   useEffect(() => {
     localStorage.setItem('qb_user', JSON.stringify(user));
@@ -187,22 +198,33 @@ export default function App() {
     showNotification(`Welcome, ${name}!`);
   };
 
-  const createBank = (name, description, program, questions = []) => {
-    const newBank = {
-        id: Date.now().toString(), // Simple ID generation
-        name: name || "Untitled Bank",
-        description: description || "",
-        program: program || "General",
-        questions: questions,
-        createdAt: new Date().toISOString(),
-        questionCount: questions.length,
-        authorId: user?.uid,
-        authorName: user?.displayName
-    };
-    setBanks([newBank, ...banks]);
-    showNotification("Bank created successfully");
-    return true;
+  const createBank = async (name, description, program, questions = []) => {
+  const newBank = {
+    name: name || "Untitled Bank",
+    description: description || "",
+    program: program || "General",
+    questions: questions,
+    author_name: user?.displayName || "Anonymous",
   };
+
+  const { data, error } = await supabase
+    .from("banks")
+    .insert([newBank])
+    .select();
+
+  if (error) {
+    showNotification("Failed to create bank", "error");
+    console.log(error);
+    return false;
+  }
+
+  if (data) {
+    setBanks([data[0], ...banks]);
+  }
+
+  showNotification("Bank created successfully");
+  return true;
+};
 
   const updateBank = (bankId, data) => {
     const updatedBanks = banks.map(b => b.id === bankId ? { ...b, ...data, updatedAt: new Date().toISOString() } : b);
@@ -489,70 +511,84 @@ function Importer({ onCancel, onSave, existingPrograms }) {
   const programs = existingPrograms.filter(p => p && p !== 'Uncategorized').sort();
 
   const handleParse = async () => {
-    if ((inputType === 'text' && !rawText) || (inputType === 'file' && !fileData)) {
-        setParseError("Please provide some text or a file.");
-        return;
-    }
-    
-    setIsProcessing(true);
-    setParseError(null);
+  if ((inputType === 'text' && !rawText) || (inputType === 'file' && !fileData)) {
+    setParseError("Please provide some text or a file.");
+    return;
+  }
 
-    try {
-      const promptText = `
-        You are a smart quiz parser. 
-        Analyze the provided input and extract multiple choice questions.
-        The input might be a raw text, an image of a quiz, or a PDF document.
-        The input might have questions with 2-5 options. 
-        Identify the correct answer. The answer might be marked by an asterisk (*), bolding, highlighting, or an answer key at the end of the text.
-        If no answer is explicitly marked, make an educated guess but mark it as 'needs_review'.
-        
-        Return ONLY a JSON array with objects in this format:
-        {
-          "question_text": "The question stem",
-          "options": ["Option A", "Option B", "Option C", "Option D"],
-          "correct_option_index": 0
-        }
-        Do not include any markdown formatting like \`\`\`json. Just the raw JSON string.
-      `;
+  setIsProcessing(true);
+  setParseError(null);
 
-      let finalPrompt = promptText;
-      let inlineData = null;
-      
-      if (inputType === 'file' && fileData) {
-        const base64Data = fileData.split(',')[1];
-        if (fileType.startsWith('text/')) {
-             const decodedText = atob(base64Data);
-             finalPrompt += "\n\nINPUT TEXT FILE CONTENT:\n" + decodedText;
-        } else {
-             inlineData = { mimeType: fileType, data: base64Data };
-        }
+  try {
+    const promptText = `
+You are a quiz parser.
+
+Extract multiple choice questions from the input.
+
+Return ONLY valid JSON.
+Do not include markdown.
+Do not include explanation.
+Do not include \`\`\`.
+Do not include any text before or after the JSON.
+
+Return a JSON array.
+Each item must have exactly this shape:
+{
+  "question_text": "Question here",
+  "options": ["Option A", "Option B", "Option C", "Option D"],
+  "correct_option_index": 0
+}
+
+Rules:
+- question_text must be a string
+- options must be an array of strings
+- correct_option_index must be a number
+- output must be valid JSON only
+`;
+
+    let finalPrompt = promptText;
+    let inlineData = null;
+
+    if (inputType === 'file' && fileData) {
+      const base64Data = fileData.split(',')[1];
+      if (fileType.startsWith('text/')) {
+        const decodedText = atob(base64Data);
+        finalPrompt += "\n\nINPUT TEXT FILE CONTENT:\n" + decodedText;
       } else {
-        finalPrompt += "\n\nINPUT TEXT:\n" + rawText;
+        inlineData = { mimeType: fileType, data: base64Data };
       }
-
-      // Use our reliable helper function, enforcing JSON output
-      let responseText = await callGemini(finalPrompt, "", inlineData, true);
-
-      if (!responseText) throw new Error("API returned empty response");
-
-      responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-      const questions = JSON.parse(responseText);
-      
-      if (Array.isArray(questions)) {
-          setExtractedQuestions(questions);
-          setStep(2);
-      } else {
-          throw new Error("Invalid JSON format received from AI");
-      }
-
-    } catch (err) {
-      console.error(err);
-      setParseError("Failed to parse questions. Please ensure the input is clear and try again. Error: " + err.message);
-    } finally {
-      setIsProcessing(false);
+    } else {
+      finalPrompt += "\n\nINPUT TEXT:\n" + rawText;
     }
-  };
+
+    let responseText = await callGemini(finalPrompt, "", inlineData, true);
+
+    if (!responseText) throw new Error("API returned empty response");
+
+    responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+    const firstBracket = responseText.indexOf('[');
+    const lastBracket = responseText.lastIndexOf(']');
+
+    if (firstBracket !== -1 && lastBracket !== -1) {
+      responseText = responseText.slice(firstBracket, lastBracket + 1);
+    }
+
+    const questions = JSON.parse(responseText);
+
+    if (Array.isArray(questions)) {
+      setExtractedQuestions(questions);
+      setStep(2);
+    } else {
+      throw new Error("Invalid JSON format received from AI");
+    }
+  } catch (err) {
+    console.error(err);
+    setParseError("Failed to parse questions. Please ensure the input is clear and try again. Error: " + err.message);
+  } finally {
+    setIsProcessing(false);
+  }
+};
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
