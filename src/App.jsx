@@ -9,8 +9,8 @@ import {
 
 // --- Gemini API Configuration ---
 // Canvas environment automatically injects the key when it's an empty string.
-const apiKey = "AIzaSyAxdwxfKISvVTeVIrhB49c6L1oYaGhm1bs"; 
-const GEMINI_MODEL = "gemini-2.5-flash";
+const apiKey = import.meta.env.VITE_GEMINI_API_KEY?.trim();
+const GEMINI_MODEL = "gemini-1.5-flash";
 
 // --- Helpers ---
 const levenshteinDistance = (a, b) => {
